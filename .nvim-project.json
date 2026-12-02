@@ -1,0 +1,1 @@
+{"version":1,"main":"main.cpp","template":"cpp","tools":["python3","cmake","c++"],"tasks":{"run":[["python3",".dev/build.py","run"]],"build":[["python3",".dev/build.py","build"]]},"name":"Honeypot"}

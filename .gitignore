@@ -1,0 +1,23 @@
+build/
+bin/Debug/
+bin/Release/
+obj/
+target/
+dist/
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.pyc
+.gradle/
+.dart_tool/
+.build/
+_build/
+deps/
+dist-newstyle/
+.cpcache/
+.zig-cache/
+zig-out/
+
+# honeypot runtime output
+*.log
