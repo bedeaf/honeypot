@@ -2,7 +2,20 @@
 
 C++ (CPP) · CMake starter project.
 
-Required tools: python3, cmake, c++
+Required tools: python3, cmake, c++, pkg-config, libssh headers
+(Void: `xbps-install -S libssh-devel`, Debian/Ubuntu: `apt install libssh-dev`).
+
+## What it does
+
+Listens on `127.0.0.1:2222` as a fake Ubuntu 22.04 OpenSSH server.
+Any username and password logs in. The client gets the Ubuntu login
+banner (MOTD) and a fake bash prompt that answers a few common
+commands (`whoami`, `id`, `uname`, `cd`, `ls`, `cat`, ...). `ssh host cmd`
+exec requests work too.
+
+Logins, shell commands and exec requests go to `honeypot.log`.
+Host keys (RSA, ECDSA, ed25519) are generated on first run as
+`ssh_host_*_key` in the working directory and reused after that.
 
 
 

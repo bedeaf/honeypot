@@ -21,3 +21,7 @@ zig-out/
 
 # honeypot runtime output
 *.log
+
+# generated SSH host key
+ssh_host_*_key
+ssh_host_*_key.pub
