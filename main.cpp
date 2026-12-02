@@ -1,5 +1,6 @@
 #include <arpa/inet.h>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <fcntl.h>
@@ -14,15 +15,40 @@
 
 using namespace std;
 
-// Gerçek bir Ubuntu sunucusundaki OpenSSH'in ilk gönderdiği satır.
-// SSH protokolünde sunucu bağlantı açılır açılmaz bunu yollar (RFC 4253, 4.2).
 constexpr char SSH_BANNER[] = "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.10\r\n";
 
-// Bağlı bir saldırgan hakkında tuttuğumuz bilgi.
+constexpr auto IDLE_TIMEOUT = chrono::seconds(30);
+
+constexpr int POLL_TICK_MS = 1000;
+
+using Clock = chrono::steady_clock;
+
 struct Client {
     int id;
     string ip;
+    Clock::time_point last_active;
 };
+
+string escape_bytes(const char* data, size_t len) {
+    static const char HEX[] = "0123456789abcdef";
+    string out;
+    out.reserve(len);
+
+    for (size_t i = 0; i < len; i++) {
+        unsigned char b = static_cast<unsigned char>(data[i]);
+
+        if (b == '\\') {
+            out += "\\\\";
+        } else if (b >= 0x20 && b <= 0x7e) {
+            out += static_cast<char>(b);
+        } else {
+            out += "\\x";
+            out += HEX[b >> 4];
+            out += HEX[b & 0xf];
+        }
+    }
+    return out;
+}
 
 bool send_all(int fd, const char* data, size_t len) {
     while (len > 0) {
@@ -30,7 +56,7 @@ bool send_all(int fd, const char* data, size_t len) {
 
         if (s == -1) {
             if (errno == EINTR) {
-                continue; // sinyal kesti, aynı kısmı tekrar dene
+                continue;
             }
             return false;
         }
@@ -59,7 +85,6 @@ int main() {
 
     int result = inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
     if (result != 1) {
-
         cerr << "IP conversion failed\n";
         close(fd);
         return EXIT_FAILURE;
@@ -94,16 +119,21 @@ int main() {
 
     cout << "Listening on 127.0.0.1:2222\n";
 
-    // Bağlantı tablosu. fds[i] ile clients[i] aynı bağlantıya ait.
-    // Index 0 dinleyen soket; client'lar 1'den başlar.
     vector<pollfd> fds;
     vector<Client> clients;
     fds.push_back({fd, POLLIN, 0});
-    clients.push_back({-1, ""});
+    clients.push_back({-1, "", Clock::now()});
+
+    auto drop_client = [&](size_t i) {
+        close(fds[i].fd);
+        fds[i] = fds.back();
+        clients[i] = clients.back();
+        fds.pop_back();
+        clients.pop_back();
+    };
 
     while (true) {
-        // Tek bekleme noktası: herhangi bir soket hazır olana kadar bekle.
-        int ready = poll(fds.data(), fds.size(), -1);
+        int ready = poll(fds.data(), fds.size(), POLL_TICK_MS);
         if (ready == -1) {
             if (errno == EINTR) {
                 continue;
@@ -112,7 +142,6 @@ int main() {
             break;
         }
 
-        // Yeni bağlantı var mı?
         if (fds[0].revents & POLLIN) {
             sockaddr_in peer{};
             socklen_t peer_len = sizeof(peer);
@@ -131,7 +160,7 @@ int main() {
                     int my_id = session_id;
                     session_id++;
                     fds.push_back({client_fd, POLLIN, 0});
-                    clients.push_back({my_id, client_ip});
+                    clients.push_back({my_id, client_ip, Clock::now()});
                     cout << "[" << my_id << "] connected: " << client_ip << '\n';
                 } else {
                     perror("inet_ntop()");
@@ -140,8 +169,6 @@ int main() {
             }
         }
 
-        // Client'ları sondan başa gez: silme işlemi son elemanı i'nin yerine taşır,
-        // o eleman bu turda zaten işlenmiş olur.
         for (size_t i = fds.size() - 1; i >= 1; i--) {
             if (!(fds[i].revents & (POLLIN | POLLHUP | POLLERR))) {
                 continue;
@@ -162,9 +189,11 @@ int main() {
                 cout << "[" << c.id << "] disconnected\n";
                 drop = true;
             } else {
+                c.last_active = Clock::now();
                 cout << "[" << c.id << "] " << n << " bytes received\n";
                 string line = "[" + to_string(c.id) + "] " + c.ip + ": ";
-                line.append(buffer, n);
+                line += escape_bytes(buffer, static_cast<size_t>(n));
+                line += '\n';
                 ssize_t a = write(log_fd, line.data(), line.size());
                 if (a == -1) {
                     perror("write()");
@@ -173,16 +202,18 @@ int main() {
                     cerr << "Incomplete write!\n";
                     drop = true;
                 }
-                // Echo yok: gerçek SSH sunucusu gelen veriyi geri yollamaz.
             }
 
             if (drop) {
-                close(client_fd);
-                // Slot'u boşalt: son elemanı buraya taşı, sonu kısalt.
-                fds[i] = fds.back();
-                clients[i] = clients.back();
-                fds.pop_back();
-                clients.pop_back();
+                drop_client(i);
+            }
+        }
+
+        auto now = Clock::now();
+        for (size_t i = fds.size() - 1; i >= 1; i--) {
+            if (now - clients[i].last_active >= IDLE_TIMEOUT) {
+                cout << "[" << clients[i].id << "] idle timeout\n";
+                drop_client(i);
             }
         }
     }
