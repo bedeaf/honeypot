@@ -14,6 +14,10 @@
 
 using namespace std;
 
+// Gerçek bir Ubuntu sunucusundaki OpenSSH'in ilk gönderdiği satır.
+// SSH protokolünde sunucu bağlantı açılır açılmaz bunu yollar (RFC 4253, 4.2).
+constexpr char SSH_BANNER[] = "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.10\r\n";
+
 // Bağlı bir saldırgan hakkında tuttuğumuz bilgi.
 struct Client {
     int id;
@@ -120,7 +124,10 @@ int main() {
                 }
             } else {
                 char client_ip[INET_ADDRSTRLEN];
-                if (inet_ntop(AF_INET, &peer.sin_addr, client_ip, sizeof(client_ip))) {
+                if (!send_all(client_fd, SSH_BANNER, sizeof(SSH_BANNER) - 1)) {
+                    perror("send() banner");
+                    close(client_fd);
+                } else if (inet_ntop(AF_INET, &peer.sin_addr, client_ip, sizeof(client_ip))) {
                     int my_id = session_id;
                     session_id++;
                     fds.push_back({client_fd, POLLIN, 0});
