@@ -5,12 +5,20 @@
 #include <fcntl.h>
 #include <iostream>
 #include <netinet/in.h>
+#include <poll.h>
 #include <string>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <unistd.h>
+#include <vector>
 
 using namespace std;
+
+// Bağlı bir saldırgan hakkında tuttuğumuz bilgi.
+struct Client {
+    int id;
+    string ip;
+};
 
 bool send_all(int fd, const char* data, size_t len) {
     while (len > 0) {
@@ -82,71 +90,101 @@ int main() {
 
     cout << "Listening on 127.0.0.1:2222\n";
 
+    // Bağlantı tablosu. fds[i] ile clients[i] aynı bağlantıya ait.
+    // Index 0 dinleyen soket; client'lar 1'den başlar.
+    vector<pollfd> fds;
+    vector<Client> clients;
+    fds.push_back({fd, POLLIN, 0});
+    clients.push_back({-1, ""});
+
     while (true) {
-        sockaddr_in peer{};
-        socklen_t peer_len = sizeof(peer);
-
-        int client_fd = accept(fd, reinterpret_cast<sockaddr*>(&peer), &peer_len);
-
-        if (client_fd == -1) {
-            if (errno == EINTR || errno == ECONNABORTED) {
+        // Tek bekleme noktası: herhangi bir soket hazır olana kadar bekle.
+        int ready = poll(fds.data(), fds.size(), -1);
+        if (ready == -1) {
+            if (errno == EINTR) {
                 continue;
             }
-            perror("accept()");
+            perror("poll()");
             break;
         }
-        int my_id = session_id;
-        session_id++;
-        char client_ip[INET_ADDRSTRLEN];
 
-        if (inet_ntop(AF_INET, &peer.sin_addr, client_ip, sizeof(client_ip))) {
+        // Yeni bağlantı var mı?
+        if (fds[0].revents & POLLIN) {
+            sockaddr_in peer{};
+            socklen_t peer_len = sizeof(peer);
+            int client_fd = accept(fd, reinterpret_cast<sockaddr*>(&peer), &peer_len);
 
-            cout << "Client connected: " << client_ip << '\n';
-
-        } else {
-            perror("inet_ntop()");
-            close(client_fd);
-            continue;
+            if (client_fd == -1) {
+                if (errno != EINTR && errno != ECONNABORTED) {
+                    perror("accept()");
+                }
+            } else {
+                char client_ip[INET_ADDRSTRLEN];
+                if (inet_ntop(AF_INET, &peer.sin_addr, client_ip, sizeof(client_ip))) {
+                    int my_id = session_id;
+                    session_id++;
+                    fds.push_back({client_fd, POLLIN, 0});
+                    clients.push_back({my_id, client_ip});
+                    cout << "[" << my_id << "] connected: " << client_ip << '\n';
+                } else {
+                    perror("inet_ntop()");
+                    close(client_fd);
+                }
+            }
         }
 
-        while (true) {
+        // Client'ları sondan başa gez: silme işlemi son elemanı i'nin yerine taşır,
+        // o eleman bu turda zaten işlenmiş olur.
+        for (size_t i = fds.size() - 1; i >= 1; i--) {
+            if (!(fds[i].revents & (POLLIN | POLLHUP | POLLERR))) {
+                continue;
+            }
+
+            int client_fd = fds[i].fd;
+            Client& c = clients[i];
+            bool drop = false;
+
             ssize_t n = recv(client_fd, buffer, sizeof(buffer), 0);
 
             if (n == -1) {
-                if (errno == EINTR) {
-                    continue;
+                if (errno != EINTR) {
+                    perror("recv()");
+                    drop = true;
                 }
-                perror("recv()");
-                break;
+            } else if (n == 0) {
+                cout << "[" << c.id << "] disconnected\n";
+                drop = true;
+            } else {
+                cout << "[" << c.id << "] " << n << " bytes received\n";
+                string line = "[" + to_string(c.id) + "] " + c.ip + ": ";
+                line.append(buffer, n);
+                ssize_t a = write(log_fd, line.data(), line.size());
+                if (a == -1) {
+                    perror("write()");
+                    drop = true;
+                } else if (a != static_cast<ssize_t>(line.size())) {
+                    cerr << "Incomplete write!\n";
+                    drop = true;
+                } else if (!send_all(client_fd, buffer, static_cast<size_t>(n))) {
+                    perror("send()");
+                    drop = true;
+                }
             }
 
-            if (n == 0) {
-                cout << "Client disconnected!\n";
-                break;
-            }
-
-            cout << n << " bytes received!\n";
-            string line = "[" + to_string(my_id) + "] " + client_ip + ": ";
-            line.append(buffer, n);
-            ssize_t a = write(log_fd, line.data(), line.size());
-            if (a == -1) {
-                perror("write()");
-                break;
-            }
-            if (a != static_cast<ssize_t>(line.size())) {
-                cerr << "Incomplete write!\n";
-                break;
-            }
-
-            if (!send_all(client_fd, buffer, static_cast<size_t>(n))) {
-                perror("send()");
-                break;
+            if (drop) {
+                close(client_fd);
+                // Slot'u boşalt: son elemanı buraya taşı, sonu kısalt.
+                fds[i] = fds.back();
+                clients[i] = clients.back();
+                fds.pop_back();
+                clients.pop_back();
             }
         }
-
-        close(client_fd);
     }
 
+    for (size_t i = 1; i < fds.size(); i++) {
+        close(fds[i].fd);
+    }
     close(log_fd);
     close(fd);
 
