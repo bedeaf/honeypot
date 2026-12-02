@@ -172,10 +172,8 @@ int main() {
                 } else if (a != static_cast<ssize_t>(line.size())) {
                     cerr << "Incomplete write!\n";
                     drop = true;
-                } else if (!send_all(client_fd, buffer, static_cast<size_t>(n))) {
-                    perror("send()");
-                    drop = true;
                 }
+                // Echo yok: gerçek SSH sunucusu gelen veriyi geri yollamaz.
             }
 
             if (drop) {
